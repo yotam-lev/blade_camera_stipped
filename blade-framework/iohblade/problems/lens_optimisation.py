@@ -11,27 +11,16 @@ from __future__ import annotations
 import traceback
 import numpy as np
 import builtins
+import os
+import sys
+from pathlib import Path
 
 from ..problem import Problem
 from ..solution import Solution
-#from ..utils import OverBudgetException, aoc_logger, correcct_aoc
-
-
-
 
 class LensOptimisation(Problem):
     """
     Problem class for Double-Gauss camera lens design.
-    
-    LLM generates a Python class with signature:
-        class Optimizer:
-            def __init__(self, budget: int, dim: int): ...
-            def __call__(self, func) -> tuple[float, np.ndarray]: ...
-    
-    Where:
-        - func(x) returns a scalar loss for parameter vector x
-        - budget is the max number of func evaluations allowed
-        - dim is the dimensionality of the search space
     """
 
     def __init__(
@@ -53,11 +42,23 @@ class LensOptimisation(Problem):
                 "jaxlib>=0.4",
                 "pandas>=2",
                 "openpyxl>=3",
+                "scipy",
+                "cma",
+                "pyDOE",
             ]
-            try:
-                dependencies.append("lensgopt")
-            except ImportError:
-                dependencies.append("lensgopt @ git+https://github.com/yotam-lev/CameraLensSimulation.git")
+        else:
+            # Ensure essential dependencies are present
+            for dep in ["scipy", "cma", "jax", "pandas", "pyDOE"]:
+                if not any(dep in d for d in dependencies):
+                    dependencies.append(dep)
+            
+        try:
+            # Check if lensgopt is available locally, if not use git
+            import lensgopt
+            dependencies.append("lensgopt")
+        except ImportError:
+            dependencies.append("lensgopt @ git+https://github.com/yotam-lev/CameraLensSimulation.git")
+            
         if imports is None:
             imports = (
                 "import numpy as np\n"
@@ -114,7 +115,7 @@ class LensOptimisation(Problem):
             "            x = np.random.uniform(-1, 1, self.dim)\n"
             "            f = func(x)\n"
             "            if f < best_f:\n"
-            "                best_f = f\n"
+                "                best_f = f\n"
             "                best_x = x\n"
             "        return best_f, best_x\n"
             "```\n\n"
@@ -138,7 +139,25 @@ class LensOptimisation(Problem):
         Lazily construct the DoubleGaussObjective.
         Returns (objective_fn, dim, bounds_lb, bounds_ub).
         """
-        from examples.double_gauss_objective import DoubleGaussObjective
+        p = Path(__file__).resolve()
+        framework_root = p.parents[2]
+        sim_root = framework_root.parent / "camera-lens-simulation"
+        
+        for root in [str(framework_root), str(sim_root)]:
+            if root not in sys.path:
+                sys.path.insert(0, root)
+
+        try:
+            from examples.double_gauss_objective import DoubleGaussObjective
+        except ImportError:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "double_gauss_objective", 
+                str(sim_root / "examples" / "double_gauss_objective.py")
+            )
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            DoubleGaussObjective = mod.DoubleGaussObjective
 
         obj = DoubleGaussObjective(
             enable_grad=False, enable_hessian=False
@@ -156,30 +175,53 @@ class LensOptimisation(Problem):
     def evaluate(self, solution: Solution) -> Solution:
         """
         Execute the LLM-generated optimizer code on training instances.
+        This runs INSIDE the subprocess sandbox created by Problem.__call__.
         """
+        print(f"[LensOptimisation] Evaluating solution {solution.id} in subprocess PID {os.getpid()}")
         try:
-            # Build the objective
+            # Build the objective (inside the sandbox)
             func, dim, lb, ub = self._build_objective()
             budget = self.budget_factor
 
             # Compile and instantiate the LLM-generated optimizer
-            local_ns = {}
-             
-            safe_globals = {"__builtins__": builtins, "np": np, "numpy": np}
-            exec(Solution.code, safe_globals, local_ns)
-
-            exec(solution.code, {"np": np, "numpy": np}, local_ns)
-            OptimizerClass = local_ns.get("Optimizer")
+            # IMPORTANT: We provide common libraries in safe_globals because LLMs 
+            # often forget to import them even if told they are available.
+            import scipy
+            import scipy.optimize
+            import cma
+            try:
+                import pyDOE
+            except ImportError:
+                pyDOE = None
+                
+            safe_globals = {
+                "__builtins__": builtins, 
+                "np": np, 
+                "numpy": np,
+                "scipy": scipy,
+                "cma": cma,
+                "pyDOE": pyDOE,
+            }
+            
+            # Execute the solution code
+            if not hasattr(solution, 'code'):
+                print(f"[LensOptimisation] ERROR: solution object of type {type(solution)} has no 'code' attribute")
+                solution.set_scores(-np.inf, feedback="Internal error: solution object has no 'code' attribute.")
+                return solution
+                
+            print(f"[LensOptimisation] Executing solution code (length: {len(solution.code)})")
+            # Using only one dict for both globals and locals
+            exec(solution.code, safe_globals)
+            OptimizerClass = safe_globals.get("Optimizer")
+            
             if OptimizerClass is None:
-                solution.set_scores(
-                    -np.inf,
-                    feedback="No class named 'Optimizer' found in the code.",
-                    error="Missing Optimizer class.",
-                )
+                print("[LensOptimisation] ERROR: No class named 'Optimizer' found in the code.")
+                solution.set_scores(-np.inf, feedback="No class named 'Optimizer' found in the code.")
                 return solution
 
             # Evaluate across training instances (random seeds)
             losses = []
+            print(f"[LensOptimisation] Starting evaluation on {len(self.training_instances)} training instances")
             for (seed,) in self.training_instances:
                 np.random.seed(seed)
                 optimizer = OptimizerClass(budget=budget, dim=dim)
@@ -193,17 +235,17 @@ class LensOptimisation(Problem):
                 losses.append(float(best_f))
 
             mean_loss = np.mean(losses)
-            # BLADE maximizes fitness; lens optimisation minimizes loss
-            # So fitness = -mean_loss (higher fitness = lower loss = better)
             fitness = -mean_loss
-
             feedback = (
                 f"Mean loss across {len(self.training_instances)} seeds: "
                 f"{mean_loss:.6f}. Best single run: {min(losses):.6f}."
             )
+            print(f"[LensOptimisation] Evaluation complete. Mean loss: {mean_loss:.6f}")
             solution.set_scores(fitness, feedback=feedback)
 
         except Exception as e:
+            print(f"[LensOptimisation] ERROR during evaluation: {e}")
+            print(traceback.format_exc())
             solution.set_scores(
                 -np.inf,
                 feedback=f"Error during evaluation: {e}",
@@ -214,7 +256,6 @@ class LensOptimisation(Problem):
 
     def test(self, solution: Solution) -> Solution:
         """Final evaluation on held-out test instances."""
-        # Swap instances temporarily
         orig = self.training_instances
         self.training_instances = self.test_instances
         result = self.evaluate(solution)

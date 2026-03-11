@@ -6,8 +6,7 @@ from math import lcm
 import os
 import sys
 
-# Ensure the blade-framework root is on sys.path so that framework-level
-# modules (contextual_lens_problem, config, …) are importable from this subdirectory.
+# Ensure the blade-framework root is on sys.path
 _FRAMEWORK_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _FRAMEWORK_ROOT not in sys.path:
     sys.path.insert(0, _FRAMEWORK_ROOT)
@@ -15,8 +14,47 @@ if _FRAMEWORK_ROOT not in sys.path:
 from iohblade.experiment import Experiment
 from iohblade.methods import LLaMEA, RandomSearch
 from iohblade.loggers import ExperimentLogger
+from iohblade.loggers.base import RunLogger
 from contextual_lens_problem import ContextualLensOptimisation
 from config import get_llm, get_n_jobs
+
+# Set this to True to enable verbose debugging output
+DEBUG = os.getenv("BLADE_DEBUG", "false").lower() == "true"
+if DEBUG:
+    print("\n" + "="*60)
+    print("DEBUG MODE ENABLED: Detailed LLaMEA logs will be printed.")
+    print("="*60 + "\n")
+
+class DebugRunLogger(RunLogger):
+    """A RunLogger that prints conversation prompts for debugging."""
+    def log_conversation(self, role, content, cost=0.0, tokens=0):
+        if DEBUG:
+            print(f"\n{'='*20} DEBUG: CONVERSATION ({role}) {'='*20}")
+            print(f"Content:\n{content}")
+            print(f"{'='*60}\n")
+        super().log_conversation(role, content, cost, tokens)
+
+    def log_individual(self, individual):
+        if DEBUG:
+            print(f"\n{'*'*20} DEBUG: INDIVIDUAL EVALUATED {'*'*20}")
+            print(f"Name: {individual.name}")
+            print(f"Score: {individual.fitness}")
+            print(f"Feedback: {individual.feedback}")
+            if individual.error:
+                print(f"Error: {individual.error}")
+            print(f"Code:\n{individual.code}")
+            print(f"{'*'*60}\n")
+        super().log_individual(individual)
+
+class DebugExperimentLogger(ExperimentLogger):
+    """An ExperimentLogger that uses DebugRunLogger."""
+    def _create_run_logger(self, run_name, budget, progress_cb):
+        return DebugRunLogger(
+            name=run_name,
+            root_dir=self.dirname,
+            budget=budget,
+            progress_callback=progress_cb,
+        )
 
 # Metadata for the run selector
 RUN_META = {
@@ -78,7 +116,8 @@ def configure_run(llm, n_jobs):
     )
 
     os.makedirs("results", exist_ok=True)
-    logger = ExperimentLogger("results/lens_v2")
+    LoggerClass = DebugExperimentLogger if DEBUG else ExperimentLogger
+    logger = LoggerClass("results/lens_v2")
 
     return Experiment(
         methods=[llamea],

@@ -156,6 +156,9 @@ def main() -> None:
 
     llm = get_llm()
     n_jobs = get_n_jobs()
+    if os.getenv("BLADE_DEBUG", "false").lower() == "true":
+        print("[main] 🐞 Debug mode enabled: forcing n_jobs=1")
+        n_jobs = 1
     print(f"[main] n_jobs   : {n_jobs}")
 
     # ── Execute selected runs ─────────────────────────────────────

@@ -21,12 +21,6 @@ from iohblade.problems.lens_optimisation import LensOptimisation
 class ContextualLensOptimisation(LensOptimisation):
     """Injects optics domain knowledge into the LLM prompts."""
 
-    def _ensure_env(self):
-        if self._env_path is not None:
-            return
-        self._env_path = Path(tempfile.mkdtemp(prefix="blade_env_"))
-        self._python_bin = Path(sys.executable)
-
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
 
@@ -60,7 +54,16 @@ class ContextualLensOptimisation(LensOptimisation):
             "- Restart strategies when stuck in local optima.\n"
             "- Keep population diverse — avoid premature convergence.\n\n"
 
-            "The objective is to MINIMISE the loss value (lower is better). "
+            "## Implementation Rules\n"
+            "- You may use the following pre-installed libraries: `numpy`, `scipy`, `cma`, `pyDOE`.\n"
+            "- Do NOT attempt to use other external libraries or install new ones.\n"
+            "- The objective is to MINIMISE the loss value (lower is better). "
             "Your optimiser receives a callable `func(x)` that takes a "
             "numpy array of shape (dim,) and returns a scalar loss.\n\n"
         )
+
+    def test(self, solution):
+        return super().test(solution)
+
+    def to_dict(self):
+        return super().to_dict()

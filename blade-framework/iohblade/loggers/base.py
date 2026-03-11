@@ -116,8 +116,6 @@ class ExperimentLogger:
 
         progress_cb = partial(self.increment_eval, method.name, problem.name, seed)
 
-        self.run_logger = self._create_run_logger(run_name, budget, progress_cb)
-        problem.set_logger(self.run_logger)
         with self._lock:
             entry = self._get_run_entry(method.name, problem.name, seed)
             if entry is None:
@@ -142,9 +140,13 @@ class ExperimentLogger:
                 prev = os.path.join(self.dirname, entry["log_dir"])
                 if os.path.exists(prev):
                     import shutil
-
+                    print(f"[ExperimentLogger] Cleaning up previous run directory: {prev}")
                     shutil.rmtree(prev)
                 entry["evaluations"] = 0
+
+            # Create the NEW logger AFTER potential cleanup
+            self.run_logger = self._create_run_logger(run_name, budget, progress_cb)
+            problem.set_logger(self.run_logger)
 
             entry["start_time"] = datetime.now().isoformat()
             entry["log_dir"] = os.path.relpath(self.run_logger.dirname, self.dirname)
@@ -412,6 +414,7 @@ class RunLogger:
             budget (int): The evaluation budget (how many algorithms can be generated and evaluated per run).
         """
         self.dirname = self.create_log_dir(name, root_dir)
+        print(f"[RunLogger] Initialized. dirname: {self.dirname}")
         self.attempt = 0
         self.budget = budget
         self._progress_callback = progress_callback
@@ -437,15 +440,17 @@ class RunLogger:
         model_name = name.split("/")[-1]
         dirname = f"run-{name}"
         dirname = os.path.join(root_dir, dirname)
-        if not os.path.exists(root_dir):
-            os.mkdir(root_dir)
+        
+        # Ensure the root_dir exists (use makedirs for nested paths)
+        os.makedirs(root_dir, exist_ok=True)
 
         tempi = 0
         while os.path.exists(dirname):
             tempi += 1
             dirname = f"run-{name}-{tempi}"
             dirname = os.path.join(root_dir, dirname)
-        os.mkdir(dirname)
+            
+        os.makedirs(dirname, exist_ok=True)
         return dirname
 
     def budget_exhausted(self):
@@ -471,6 +476,12 @@ class RunLogger:
             cost (float, optional): The cost of the conversation.
             tokens (int, optional): Number of tokens used.
         """
+        log_path = f"{self.dirname}/conversationlog.jsonl"
+        print(f"[RunLogger] log_conversation. path: {log_path}")
+        if not os.path.exists(self.dirname):
+            print(f"[RunLogger] WARNING: directory {self.dirname} does not exist! Creating it.")
+            os.makedirs(self.dirname, exist_ok=True)
+            
         conversation_object = {
             "role": role,
             "time": f"{datetime.now()}",
@@ -478,7 +489,7 @@ class RunLogger:
             "cost": float(cost),
             "tokens": int(tokens),
         }
-        with jsonlines.open(f"{self.dirname}/conversationlog.jsonl", "a") as file:
+        with jsonlines.open(log_path, "a") as file:
             file.write(conversation_object)
 
     def log_population(self, population):
@@ -498,7 +509,20 @@ class RunLogger:
         Args:
             individual (Solution): potential solution to be logged.
         """
-        ind_dict = individual.to_dict()
+        if hasattr(individual, "to_dict"):
+            ind_dict = individual.to_dict()
+        else:
+            # Fallback for objects that don't have to_dict (e.g. from other packages)
+            ind_dict = {
+                "id": getattr(individual, "id", str(uuid.uuid4()) if 'uuid' in globals() else "unknown"),
+                "fitness": getattr(individual, "fitness", float("-inf")),
+                "name": getattr(individual, "name", "unknown"),
+                "code": getattr(individual, "code", ""),
+            }
+            if "id" not in ind_dict or ind_dict["id"] == "unknown":
+                import uuid
+                ind_dict["id"] = str(uuid.uuid4())
+                
         with jsonlines.open(f"{self.dirname}/log.jsonl", "a") as file:
             file.write(convert_to_serializable(ind_dict))
         if self._progress_callback:

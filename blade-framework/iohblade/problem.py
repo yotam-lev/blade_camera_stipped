@@ -85,7 +85,7 @@ def evaluate_in_subprocess(problem, conn, solution):
         with open(solution_pickle, "wb") as f:
             cloudpickle.dump(solution, f)
 
-        script_path = env_path / "run_eval.py"
+        script_path = env_path / f"run_eval_{uuid.uuid4().hex}.py"
         imports_block = getattr(problem, "imports", "")
         script_path.write_text(
             (f"{imports_block}\n" if imports_block else "")
@@ -96,7 +96,10 @@ def evaluate_in_subprocess(problem, conn, solution):
             + f"result_path  = {json.dumps(str(result_pickle))}\n"
             + "problem=cp.load(open(problem_path,'rb'))\n"
             + "solution=cp.load(open(solution_path,'rb'))\n"
-            + "result=problem.evaluate(solution)\n"
+            + "if hasattr(problem, 'evaluate_fn') and problem.evaluate_fn is not None:\n"
+            + "    result=problem.evaluate_fn(problem, solution)\n"
+            + "else:\n"
+            + "    result=problem.evaluate(solution)\n"
             + "with open(result_path,'wb') as f:\n"
             + "    cp.dump(result, f)\n"
         )
@@ -329,7 +332,12 @@ class Problem(ABC):
         self._last_stdout = stdout
         self._last_stderr = stderr
         if self.logger is not None:
-            self.logger.log_individual(solution)
+            try:
+                self.logger.log_individual(solution)
+            except Exception as e:
+                # Fallback logging or just continue to avoid crashing the whole experiment
+                if hasattr(self.logger, "log_output"):
+                    self.logger.log_output(stderr=f"Logging individual failed: {e}")
         return solution
 
     def _ensure_env(self):

@@ -43,7 +43,7 @@ iohblade-webapp = "iohblade.webapp:main"
 dev = [
     "black>=25.11.0,<26",
     "isort>=5.12.0,<6",
-    "pytest>=7.4.3,<8",
+    "pytest>=7.4.3",
     "jupyter>=1.0.0,<2",
     "pytest-cov>=4.1.0,<5",
     "codecov>=2.1.13,<3",
@@ -79,17 +79,6 @@ kerneltuner = [
 trackio = [
     "trackio>=0.3.2,<1",
 ]
-
-[tool.uv]
-default-groups = [
-    "methods",
-]
-
-[tool.uv.sources]
-eoh = { git = "https://github.com/nikivanstein/EoH", subdirectory = "eoh" , rev = "f0d21b2f2f62c452bac545fd7f68d3af50845321"}
-reevo = { git = "https://github.com/nikivanstein/reevo.git", rev = "main" }
-kernel-tuner = { git = "https://github.com/KernelTuner/kernel_tuner.git", rev = "ad41cfe99aec44c99ae79b4ececcc7227eb20db2" }
-autotuning_methodology = { git = "https://github.com/AutoTuningAssociation/autotuning_methodology.git", rev = "5536c5a4a82fa6f3f14d36e38b8e32baf00b6347" }
 
 [build-system]
 requires = ["hatchling"]
